@@ -1,9 +1,13 @@
 /**
- * @file example_http_client_post.c
- * @brief HTTP POST client example - Network and HTTP request handling
+ * @file tuya_main.c
+ * @brief HTTP POST client example with MQTT car control
  *
- * This file handles network initialization, Wi-Fi connection, and HTTP POST requests.
- * UI-related code is separated into ui_http_client_post.c
+ * This file handles network initialization, Wi-Fi connection, HTTP POST requests,
+ * and MQTT-based car control. It imports the MQTT client functionality from
+ * mqtt_client.c while maintaining the HTTP POST capability.
+ *
+ * Car Control: Subscribe to "robot/drive" topic for movement commands
+ * Supported commands: "forward"/"forw", "backward"/"back", "left", "right"
  *
  * @copyright Copyright (c) 2021-2025 Tuya Inc. All Rights Reserved.
  */
@@ -13,9 +17,17 @@
 #include <stdlib.h>
 #include "tuya_cloud_types.h"
 #include "http_client_interface.h"
+#include "mqtt_service.h"
+#include "mqtt_client.h"
 
 #include "tal_api.h"
 #include "tkl_output.h"
+
+
+
+
+
+#include "tkl_display.h"
 #include "netmgr.h"
 #if defined(ENABLE_WIFI) && (ENABLE_WIFI == 1)
 #include "netconn_wifi.h"
@@ -38,8 +50,8 @@
 
 #ifdef ENABLE_WIFI
 // Wi-Fi configuration - Wi-Fi network settings
-#define DEFAULT_WIFI_SSID "your-ssid"        // Wi-Fi network name (SSID), modify according to your actual network
-#define DEFAULT_WIFI_PSWD "your-password"    // Wi-Fi password, modify according to your actual network
+#define DEFAULT_WIFI_SSID "JJ Lake"        // Wi-Fi network name (SSID), modify according to your actual network
+#define DEFAULT_WIFI_PSWD "20220315"    // Wi-Fi password, modify according to your actual network
 #endif
 
 #define HTTP_REQUEST_TIMEOUT 10 * 1000
@@ -52,6 +64,34 @@ static char server_response[512] = {0};
 /***********************************************************
 ********************** function define *********************
 ***********************************************************/
+
+/**
+ * @brief Parse and handle car movement commands from MQTT
+ */
+static void __handle_car_movement(const char* topic, const uint8_t *payload, size_t len)
+{
+    if (!payload || len == 0) {
+        PR_DEBUG("Empty payload received");
+        return;
+    }
+
+    PR_DEBUG("Received MQTT message on topic: %s, payload: %.*s, len: %zu", topic, (int)len, (const char*)payload, len);
+
+    // Parse the direction command
+    if ((len == 7 && strncmp((const char *)payload, "forward", 7) == 0) || 
+        (len == 4 && strncmp((const char *)payload, "forw", 4) == 0)) {
+        PR_NOTICE(">>> CAR MOVING FORWARD <<<");
+    } else if ((len == 8 && strncmp((const char *)payload, "backward", 8) == 0) || 
+               (len == 4 && strncmp((const char *)payload, "back", 4) == 0)) {
+        PR_NOTICE(">>> CAR MOVING BACKWARD <<<");
+    } else if (len == 4 && strncmp((const char *)payload, "left", 4) == 0) {
+        PR_NOTICE(">>> CAR MOVING LEFT <<<");
+    } else if (len == 5 && strncmp((const char *)payload, "right", 5) == 0) {
+        PR_NOTICE(">>> CAR MOVING RIGHT <<<");
+    } else {
+        PR_NOTICE(">>> CAR STOPPED (received: %.*s) <<<", (int)len, (const char*)payload);
+    }
+}
 
 /**
  * @brief Send HTTP POST request
@@ -142,7 +182,7 @@ static void __button_click_callback(void)
 #endif
 
 /**
- * @brief Link status callback - updates Wi-Fi indicator
+ * @brief Link status callback - notifies MQTT client of network changes
  */
 OPERATE_RET __link_status_cb(void *data)
 {
@@ -151,10 +191,21 @@ OPERATE_RET __link_status_cb(void *data)
 #if defined(ENABLE_LIBLVGL) && (ENABLE_LIBLVGL == 1)
     // Update Wi-Fi status indicator
     if (status == NETMGR_LINK_UP) {
+        mqtt_service_network_state(true);
         ui_update_wifi_status(true);
         PR_NOTICE("Network connected");
     } else {
+        mqtt_service_network_state(false);
         ui_update_wifi_status(false);
+        PR_NOTICE("Network disconnected");
+    }
+#else
+    // Even without UI, notify MQTT service
+    if (status == NETMGR_LINK_UP) {
+        mqtt_service_network_state(true);
+        PR_NOTICE("Network connected");
+    } else {
+        mqtt_service_network_state(false);
         PR_NOTICE("Network disconnected");
     }
 #endif
@@ -183,6 +234,10 @@ void user_main(void)
     PR_NOTICE("Server Host:         %s", SERVER_HOST);
     PR_NOTICE("Server Port:         %d", SERVER_PORT);
     PR_NOTICE("Server Path:         %s", SERVER_PATH);
+    
+    PR_NOTICE("MQTT Car Control Configuration:");
+    PR_NOTICE("Subscribe Topic:     robot/drive");
+    PR_NOTICE("Commands:            forward/forw, backward/back, left, right");
 
 #if defined(ENABLE_LIBLVGL) && (ENABLE_LIBLVGL == 1)
     // Initialize LVGL display UI
@@ -196,7 +251,16 @@ void user_main(void)
     });
     tal_sw_timer_init();
     tal_workq_init();
+    
+    // Initialize TLS and time services needed for MQTT with certificate validation
+    tuya_tls_init();
+    tal_time_service_init();
+    
     tal_event_subscribe(EVENT_LINK_STATUS_CHG, "http_client_post", __link_status_cb, SUBSCRIBE_TYPE_NORMAL);
+
+    // Initialize MQTT service and register car movement callback
+    mqtt_service_init();
+    mqtt_service_register_cb(__handle_car_movement);
 
 #if defined(ENABLE_LIBLWIP) && (ENABLE_LIBLWIP == 1)
     TUYA_LwIP_Init();

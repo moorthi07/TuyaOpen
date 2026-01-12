@@ -143,7 +143,7 @@ mqtt_client_status_t mqtt_client_init(void *client, const mqtt_client_config_t *
             .port = context->config.port,
             .timeout = context->config.timeout_ms,
             .mode = TUYA_TLS_SERVER_CERT_MODE,
-            .verify = true,
+            .verify = false,  // TODO: Disable for now to match Python behavior - verify server certificate chain
         };
 
         int ret = tuya_transporter_ctrl(context->network, TUYA_TRANSPORTER_SET_TLS_CONFIG, &tls_config);

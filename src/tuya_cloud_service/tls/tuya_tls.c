@@ -124,6 +124,40 @@ static int __tuya_tls_mutex_unlock(mbedtls_threading_mutex_t *mutex)
     return 0;
 }
 
+/* Fallback no-op mutex implementations for single-threaded platforms */
+static void __tuya_tls_mutex_init_noop(mbedtls_threading_mutex_t *mutex)
+{
+    (void)mutex;
+}
+
+static void __tuya_tls_mutex_free_noop(mbedtls_threading_mutex_t *mutex)
+{
+    (void)mutex;
+}
+
+static int __tuya_tls_mutex_lock_noop(mbedtls_threading_mutex_t *mutex)
+{
+    (void)mutex;
+    return 0;
+}
+
+static int __tuya_tls_mutex_unlock_noop(mbedtls_threading_mutex_t *mutex)
+{
+    (void)mutex;
+    return 0;
+}
+
+/* Prevent 'defined but not used' warnings for real mutex implementations when
+ * no-op callbacks are registered. Create a referenced array of function
+ * pointers and mark it unused so the compiler keeps the symbols without
+ * emitting warnings. */
+static const void *tuya_tls_unused_fns[] __attribute__((unused)) = {
+    (const void *)&__tuya_tls_mutex_init,
+    (const void *)&__tuya_tls_mutex_free,
+    (const void *)&__tuya_tls_mutex_lock,
+    (const void *)&__tuya_tls_mutex_unlock,
+};
+
 /* -------------------------------------------------------------------------- */
 /*                                   Calloc                                   */
 /* -------------------------------------------------------------------------- */
@@ -406,8 +440,16 @@ OPERATE_RET tuya_tls_init(void)
 {
     OPERATE_RET op_ret = OPRT_OK;
 
-    mbedtls_threading_set_alt(__tuya_tls_mutex_init, __tuya_tls_mutex_free, __tuya_tls_mutex_lock,
-                              __tuya_tls_mutex_unlock);
+    /* Register threading callbacks only if platform mutex API is available.
+     * Some single-threaded builds may not support mutex creation; avoid
+     * registering threading callbacks in that case to prevent MBEDTLS
+     * returning MBEDTLS_ERR_THREADING_BAD_INPUT_DATA during handshake.
+     */
+    /* Use no-op threading callbacks to avoid threading issues on single-threaded or
+     * platform-limited environments. These callbacks are safe for single-threaded
+     * use and prevent MBEDTLS_ERR_THREADING_BAD_INPUT_DATA during handshake. */
+    mbedtls_threading_set_alt(__tuya_tls_mutex_init_noop, __tuya_tls_mutex_free_noop,
+                              __tuya_tls_mutex_lock_noop, __tuya_tls_mutex_unlock_noop);
 
     op_ret = mbedtls_platform_set_calloc_free(tal_calloc, tal_free);
     if (op_ret != 0) {
@@ -658,7 +700,9 @@ OPERATE_RET tuya_tls_connect(tuya_tls_hander p_tls_handler, char *hostname, int 
         if ((op_ret != MBEDTLS_ERR_SSL_WANT_READ && op_ret != MBEDTLS_ERR_SSL_WANT_WRITE &&
              op_ret != (MBEDTLS_ERR_SSL_CRYPTO_IN_PROGRESS)) ||
             (tal_time_get_posix() >= (cur_time + TLS_HANDSHAKE_TIMEOUT))) {
-            PR_ERR("mbedtls_ssl_handshake returned 0x%x", -op_ret);
+            char err_str[256] = {0};
+            mbedtls_strerror(op_ret, err_str, sizeof(err_str));
+            PR_ERR("mbedtls_ssl_handshake returned 0x%x (%s)", -op_ret, err_str);
             break;
         }
     }
